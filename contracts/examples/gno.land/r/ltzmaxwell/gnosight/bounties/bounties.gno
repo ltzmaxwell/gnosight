@@ -7,7 +7,12 @@
 // on-chain, locking attribution before revealing.
 //
 // Security guarantees:
+//   - Every crossing function validates cur.IsCurrent() to block forged/stale realm handles.
 //   - Payable calls enforce runtime.AssertOriginCall() + cur.Previous().IsUserCall().
+//   - Non-payable user calls strictly refuse accidentally attached coins.
+//   - Session keys are blocked from admin and escrow-resolution operations.
+//   - Each report may be escalated to the Security Arbiter Council at most once (DisputedOnce),
+//     preventing infinite dispute-rejection loops that lock sponsor funds forever.
 //   - Banker instances are never persisted across transactions.
 //   - Sponsors cannot withdraw funds while open or disputed reports are pending.
 //   - Emergency Pause never blocks ApprovePayout, ArbiterResolve, or WithdrawExpired.
@@ -61,6 +66,7 @@ type Report struct {
 	CommitHash     string // hex sha256(reporter + ":" + payload + ":" + salt)
 	Payload        string // populated on RevealReport
 	Status         string
+	DisputedOnce   bool // prevents infinite re-dispute griefing after final arbiter rejection
 	CommittedAt    int64
 	RevealedAt     int64
 	Payout         int64
@@ -111,6 +117,16 @@ func formatID(prefix string, seq int64) string {
 	return prefix + s
 }
 
+func isLowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
 func normalizeSeverity(s string) string {
 	switch strings.ToUpper(strings.TrimSpace(s)) {
 	case SeverityCritical:
@@ -121,6 +137,25 @@ func normalizeSeverity(s string) string {
 		return SeverityMedium
 	default:
 		panic("bounties: severity must be CRITICAL, HIGH, or MEDIUM")
+	}
+}
+
+func assertCurrent(cur realm) {
+	if !cur.IsCurrent() {
+		panic("bounties: stale or forged realm handle")
+	}
+}
+
+func assertNotSessionKey() {
+	_, _, _, isSession := runtime.GetSessionInfo()
+	if isSession {
+		panic("bounties: session keys cannot perform admin or escrow resolution actions")
+	}
+}
+
+func assertNoCoins(cur realm) {
+	if cur.Previous().IsUserCall() && len(unsafe.OriginSend()) > 0 {
+		panic("bounties: non-payable call refuses attached coins")
 	}
 }
 
@@ -144,18 +179,27 @@ func ComputeCommitHash(reporter address, payload string, salt string) string {
 
 // Pause halts new bounty creation and top-ups (never payouts, reveals, or expired withdrawals).
 func Pause(cur realm) {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	owner.AssertOwnedBy(cur.Previous().Address())
 	paused = true
 }
 
 // Unpause resumes normal operation (admin only).
 func Unpause(cur realm) {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	owner.AssertOwnedBy(cur.Previous().Address())
 	paused = false
 }
 
 // AddArbiter adds a security council arbiter for disputed reports (admin only).
 func AddArbiter(cur realm, addr address) {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	owner.AssertOwnedBy(cur.Previous().Address())
 	if !addr.IsValid() {
 		panic("bounties: invalid arbiter address")
@@ -175,6 +219,7 @@ func CreateBounty(
 	highMax int64,
 	mediumMax int64,
 ) string {
+	assertCurrent(cur)
 	if paused {
 		panic("bounties: paused")
 	}
@@ -253,6 +298,7 @@ func CreateBounty(
 
 // TopUpBounty adds additional ugnot escrow to an active bounty.
 func TopUpBounty(cur realm, bountyID string) int64 {
+	assertCurrent(cur)
 	if paused {
 		panic("bounties: paused")
 	}
@@ -279,13 +325,15 @@ func TopUpBounty(cur realm, bountyID string) int64 {
 
 // CommitReport locks a front-run-proof SHA-256 commitment to a security or counterexample disclosure.
 func CommitReport(cur realm, bountyID string, severity string, commitHash string) string {
+	assertCurrent(cur)
+	assertNoCoins(cur)
 	b := mustBounty(bountyID)
 	if !b.Active || time.Now().Unix() >= b.ExpiresAt {
 		panic("bounties: bounty not accepting reports")
 	}
 	sev := normalizeSeverity(severity)
 	commitHash = strings.ToLower(strings.TrimSpace(commitHash))
-	if len(commitHash) != 64 {
+	if len(commitHash) != 64 || !isLowerHex(commitHash) {
 		panic("bounties: commitHash must be 64-char hex sha256")
 	}
 	reporter := cur.Previous().Address()
@@ -319,6 +367,8 @@ func CommitReport(cur realm, bountyID string, severity string, commitHash string
 
 // RevealReport proves authorship of a prior commit by supplying the original payload and salt.
 func RevealReport(cur realm, bountyID string, reportID string, payload string, salt string) {
+	assertCurrent(cur)
+	assertNoCoins(cur)
 	b := mustBounty(bountyID)
 	r := mustReport(b, reportID)
 	caller := cur.Previous().Address()
@@ -351,6 +401,9 @@ func RevealReport(cur realm, bountyID string, reportID string, payload string, s
 // ApprovePayout releases ugnot directly from escrow to the researcher.
 // Callable by the bounty sponsor (for COMMITTED/REVEALED) or an arbiter (for DISPUTED).
 func ApprovePayout(cur realm, bountyID string, reportID string, amount int64, note string) int64 {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	b := mustBounty(bountyID)
 	r := mustReport(b, reportID)
 	caller := cur.Previous().Address()
@@ -404,8 +457,11 @@ func ApprovePayout(cur realm, bountyID string, reportID string, amount int64, no
 	return amount
 }
 
-// RejectReport rejects a report with a transparent explanation. Researcher may escalate via DisputeRejection.
+// RejectReport rejects a report with a transparent explanation. Researcher may escalate once via DisputeRejection.
 func RejectReport(cur realm, bountyID string, reportID string, reason string) {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	b := mustBounty(bountyID)
 	r := mustReport(b, reportID)
 	caller := cur.Previous().Address()
@@ -432,7 +488,10 @@ func RejectReport(cur realm, bountyID string, reportID string, reason string) {
 }
 
 // DisputeRejection escalates a rejected report to the Security Arbiter Council.
+// Each report may be disputed at most once to prevent infinite escrow-lockup griefing.
 func DisputeRejection(cur realm, bountyID string, reportID string, reason string) {
+	assertCurrent(cur)
+	assertNoCoins(cur)
 	b := mustBounty(bountyID)
 	r := mustReport(b, reportID)
 	if cur.Previous().Address() != r.Reporter {
@@ -441,11 +500,19 @@ func DisputeRejection(cur realm, bountyID string, reportID string, reason string
 	if r.Status != ReportRejected {
 		panic("bounties: only REJECTED reports may be disputed")
 	}
+	if r.DisputedOnce {
+		panic("bounties: report has already been disputed once")
+	}
 	if r.Payload == "" {
 		panic("bounties: must reveal report before escalating dispute")
 	}
+	reason = strings.TrimSpace(reason)
+	if len(reason) == 0 || len(reason) > maxNoteLen {
+		panic("bounties: dispute reason must be 1..512 bytes")
+	}
+	r.DisputedOnce = true
 	r.Status = ReportDisputed
-	r.ResolutionNote = strings.TrimSpace(reason)
+	r.ResolutionNote = reason
 	b.OpenReports++
 
 	chain.Emit("ReportDisputed", "bounty_id", b.ID, "report_id", r.ID, "reporter", r.Reporter.String())
@@ -454,6 +521,9 @@ func DisputeRejection(cur realm, bountyID string, reportID string, reason string
 // WithdrawExpired returns unencumbered remaining funds to sponsor after ExpiresAt,
 // strictly refusing withdrawal while any open or disputed report is pending.
 func WithdrawExpired(cur realm, bountyID string) int64 {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	b := mustBounty(bountyID)
 	if cur.Previous().Address() != b.Sponsor {
 		panic("bounties: only sponsor may withdraw")

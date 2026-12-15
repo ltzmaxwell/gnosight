@@ -13,6 +13,8 @@ package registry
 
 import (
 	"chain"
+	"chain/runtime"
+	"chain/runtime/unsafe"
 	"strconv"
 	"strings"
 	"time"
@@ -70,15 +72,16 @@ type Certificate struct {
 }
 
 var (
-	owner    = ownable.NewWithAddress(DefaultOwnerAddr)
-	certSeq  int64
-	certs    = avl.NewTree() // certID ("cert-000001") -> *Certificate
-	byPkg    = avl.NewTree() // pkgPath -> latest *Certificate
-	byPkgAll = avl.NewTree() // pkgPath -> []string (cert IDs, append-only history)
+	owner        = ownable.NewWithAddress(DefaultOwnerAddr)
+	certSeq      int64
+	certs        = avl.NewTree() // certID ("cert-000001") -> *Certificate
+	byPkg        = avl.NewTree() // pkgPath -> latest *Certificate (any attester)
+	byPkgTrusted = avl.NewTree() // pkgPath -> latest *Certificate from a curated attester (grief-proof)
+	byPkgAll     = avl.NewTree() // pkgPath -> []string (cert IDs, append-only history)
 
 	// Authorized attesters (e.g., CI bots, security auditors, prover maintainers).
 	// Anyone may register self-attested certs with Attester recorded transparently,
-	// while trustedAttesters lets consumers filter by curated verifiers.
+	// while trustedAttesters and byPkgTrusted isolate curated verifiers from untrusted griefing.
 	trustedAttesters = avl.NewTree() // addr string -> string (label)
 )
 
@@ -118,8 +121,30 @@ func normalizeVerdict(v string) string {
 	}
 }
 
+func assertCurrent(cur realm) {
+	if !cur.IsCurrent() {
+		panic("registry: stale or forged realm handle")
+	}
+}
+
+func assertNotSessionKey() {
+	_, _, _, isSession := runtime.GetSessionInfo()
+	if isSession {
+		panic("registry: session keys cannot perform admin or revocation actions")
+	}
+}
+
+func assertNoCoins(cur realm) {
+	if cur.Previous().IsUserCall() && len(unsafe.OriginSend()) > 0 {
+		panic("registry: non-payable call refuses attached coins")
+	}
+}
+
 // AddTrustedAttester registers a curated verifier address (admin only).
 func AddTrustedAttester(cur realm, addr address, label string) {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	owner.AssertOwnedBy(cur.Previous().Address())
 	if !addr.IsValid() {
 		panic("registry: invalid address")
@@ -134,6 +159,9 @@ func AddTrustedAttester(cur realm, addr address, label string) {
 
 // RemoveTrustedAttester revokes curated verifier status (admin only).
 func RemoveTrustedAttester(cur realm, addr address) {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	owner.AssertOwnedBy(cur.Previous().Address())
 	trustedAttesters.Remove(addr.String())
 	chain.Emit("TrustedAttesterRemoved", "addr", addr.String())
@@ -141,6 +169,9 @@ func RemoveTrustedAttester(cur realm, addr address) {
 
 // TransferOwnership transfers admin control (admin only).
 func TransferOwnership(cur realm, newOwner address) {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	if err := owner.TransferOwnership(0, cur, newOwner); err != nil {
 		panic(err.Error())
 	}
@@ -170,6 +201,8 @@ func RegisterCertificate(
 	certHash string,
 	summary string,
 ) string {
+	assertCurrent(cur)
+	assertNoCoins(cur)
 	attester := cur.Previous().Address()
 	schema = strings.TrimSpace(schema)
 	pkgPath = strings.TrimSpace(pkgPath)
@@ -242,6 +275,9 @@ func RegisterCertificate(
 
 	certs.Set(id, c)
 	byPkg.Set(pkgPath, c)
+	if trustedAttesters.Has(attester.String()) {
+		byPkgTrusted.Set(pkgPath, c)
+	}
 
 	var history []string
 	if v := byPkgAll.Get(pkgPath); v != nil {
@@ -280,6 +316,9 @@ func RegisterCertificate(
 // (for example, when a prover soundness gap invalidates prior proofs).
 // Callable by the original attester or the registry admin.
 func RevokeCertificate(cur realm, certID string, reason string) {
+	assertCurrent(cur)
+	assertNotSessionKey()
+	assertNoCoins(cur)
 	c := mustCert(certID)
 	caller := cur.Previous().Address()
 	if caller != c.Attester && !owner.OwnedBy(caller) {
@@ -320,9 +359,10 @@ func LatestForPackage(pkgPath string) (certID, verdict, scope, srcHash string, t
 }
 
 // IsFullPackageProved returns true ONLY when a non-revoked, full-package (non-excerpt)
-// certificate from a trusted attester matches expectedSrcHash with VerdictProved.
+// certificate from a curated trusted attester matches expectedSrcHash with VerdictProved.
+// Untrusted third-party submissions can never overwrite or grief a package's trusted proof.
 func IsFullPackageProved(pkgPath string, expectedSrcHash string) bool {
-	v := byPkg.Get(pkgPath)
+	v := byPkgTrusted.Get(pkgPath)
 	if v == nil {
 		return false
 	}
@@ -332,6 +372,26 @@ func IsFullPackageProved(pkgPath string, expectedSrcHash string) bool {
 		c.Verdict == VerdictProved &&
 		c.SrcHash == expectedSrcHash &&
 		trustedAttesters.Has(c.Attester.String())
+}
+
+// TrustedPaths returns a newline-separated list of all currently cleared packages
+// (non-revoked, full-package PROVED, zero unchecked premises/refusals, curated attester)
+// formatted directly for gnoweb's `-trusted-paths` interchange flag.
+func TrustedPaths() string {
+	var b strings.Builder
+	first := true
+	byPkgTrusted.Iterate("", "", func(key string, val any) bool {
+		c := val.(*Certificate)
+		if !c.Revoked && c.Scope == ScopePackage && c.Verdict == VerdictProved && trustedAttesters.Has(c.Attester.String()) {
+			if !first {
+				b.WriteString("\n")
+			}
+			b.WriteString(key)
+			first = false
+		}
+		return false
+	})
+	return b.String()
 }
 
 // IsTrustedAttester reports whether addr is in the curated verifier set.

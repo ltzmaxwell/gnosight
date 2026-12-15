@@ -102,4 +102,87 @@ func TestBountyCommitRevealPayoutAndNoRugWithdrawal(cur realm, t *testing.T) {
 	uassert.Equal(t, int64(0), locked)
 	uassert.Equal(t, int64(150_000_000), totalP)
 	uassert.True(t, strings.Contains(Render(bid), "Break GnoCast"))
+	uassert.True(t, strings.Contains(Render(bid), "$help&func=CommitReport"))
+
+	// Cleanly unpause for subsequent tests.
+	testing.SetRealm(testing.NewUserRealm(DefaultOwnerAddr))
+	Unpause(cross(cur))
+}
+
+func TestBountyAntiGriefingAndHardening(cur realm, t *testing.T) {
+	now := time.Now().Unix()
+	realmAddr := cur.Address()
+	deposit := int64(100_000_000)
+
+	testing.IssueCoins(realmAddr, chain.Coins{{Denom: "ugnot", Amount: deposit}})
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	testing.SetOriginSend(chain.Coins{{Denom: "ugnot", Amount: deposit}})
+	bid := CreateBounty(
+		cross(cur),
+		"gno.land/r/evil/target",
+		"sha256:target99",
+		"Audit <gno-button>hack</gno-button> | pipe",
+		"<gno-button>x</gno-button>\n# Fake Heading\nScope with [phish](javascript:alert(1))",
+		now+7_200,
+		deposit,
+		40_000_000,
+		15_000_000,
+	)
+
+	// 1. Non-payable calls reject accidental coins.
+	testing.SetRealm(testing.NewUserRealm(whitehat))
+	testing.SetOriginSend(chain.Coins{{Denom: "ugnot", Amount: 500}})
+	uassert.AbortsWithMessage(t, cur, "bounties: non-payable call refuses attached coins", func() {
+		CommitReport(cross(cur), bid, "MEDIUM", ComputeCommitHash(whitehat, "poc", "salt"))
+	})
+
+	// 2. Non-hex 64-byte commitHash is rejected.
+	testing.SetOriginSend(chain.Coins{})
+	badHash := strings.Repeat("z", 64)
+	uassert.AbortsWithMessage(t, cur, "bounties: commitHash must be 64-char hex sha256", func() {
+		CommitReport(cross(cur), bid, "MEDIUM", badHash)
+	})
+
+	// 3. Anti-griefing: once Security Arbiter rejects a disputed report, reporter CANNOT
+	// re-dispute in an infinite loop to lock the sponsor's escrow forever.
+	payload := "bogus claim"
+	salt := "salt1"
+	rid := CommitReport(cross(cur), bid, "MEDIUM", ComputeCommitHash(whitehat, payload, salt))
+	RevealReport(cross(cur), bid, rid, payload, salt)
+
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	RejectReport(cross(cur), bid, rid, "not a vulnerability")
+
+	// Empty dispute reason rejected.
+	testing.SetRealm(testing.NewUserRealm(whitehat))
+	uassert.AbortsWithMessage(t, cur, "bounties: dispute reason must be 1..512 bytes", func() {
+		DisputeRejection(cross(cur), bid, rid, "   ")
+	})
+
+	// First dispute escalates to arbiter.
+	DisputeRejection(cross(cur), bid, rid, "please review trace")
+
+	// Arbiter rejects dispute (final decision).
+	testing.SetRealm(testing.NewUserRealm(DefaultOwnerAddr))
+	RejectReport(cross(cur), bid, rid, "confirmed invalid by arbiter council")
+
+	// Second dispute attempt MUST fail!
+	testing.SetRealm(testing.NewUserRealm(whitehat))
+	uassert.AbortsWithMessage(t, cur, "bounties: report has already been disputed once", func() {
+		DisputeRejection(cross(cur), bid, rid, "trying to lock escrow forever")
+	})
+
+	// Sponsor can now cleanly reclaim funds after expiry!
+	advanceTime(7_300)
+	testing.SetRealm(testing.NewUserRealm(sponsor))
+	refunded := WithdrawExpired(cross(cur), bid)
+	uassert.Equal(t, deposit, refunded)
+
+	// 4. Render sanitizes malicious Markdown, <gno-button>, and 404 path injection.
+	out := Render(bid)
+	uassert.False(t, strings.Contains(out, "\n<gno-button>"))
+	uassert.True(t, strings.Contains(out, `\<gno`))
+	uassert.True(t, strings.Contains(out, `\# Fake Heading`))
+	notFound := Render("bounty/evil`<script>`")
+	uassert.True(t, strings.Contains(notFound, "``"))
 }
