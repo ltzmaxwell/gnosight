@@ -122,7 +122,7 @@ export function DirectoryPage({
               packages.filter((p) => p.verdict !== 'REVOKED').length}
           </div>
           <div className="mt-1 text-[11px] text-slate-500">
-            gnoprove/cert/v2 + dual SMT backends
+            gnoprove/cert/v2 + aion/cert/v1 (Ed25519 + dual SMT)
           </div>
         </div>
 
@@ -243,6 +243,12 @@ export function DirectoryPage({
                       </span>
                       <VerdictBadge verdict={pkg.verdict} />
                       <ScopeBadge scope={pkg.scope} />
+                      {pkg.attestation_verified && (
+                        <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                          <ShieldCheck className="h-3 w-3" />
+                          Ed25519 Verified
+                        </span>
+                      )}
                       <span className="rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-slate-400">
                         {pkg.category}
                       </span>

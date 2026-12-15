@@ -67,14 +67,25 @@ func loadRealCert(path string) *GnoproveCert {
 }
 
 func (s *Store) addPackage(pkgPath, category, desc, fileName, src string, cert *GnoproveCert, certID, recheckCmd string) {
+	s.upsertPackageLocked(pkgPath, category, desc, fileName, src, cert, certID, recheckCmd)
+}
+
+func (s *Store) upsertPackageLocked(pkgPath, category, desc, fileName, src string, cert *GnoproveCert, certID, recheckCmd string) {
 	xray := analyzer.Analyze(fileName, src)
-	if cert != nil && cert.Package.SrcHash == "" {
-		cert.Package.SrcHash = xray.SrcHash
+	srcHash := xray.SrcHash
+	if cert != nil {
+		if cert.Package.SrcHash == "" {
+			cert.Package.SrcHash = xray.SrcHash
+		} else {
+			srcHash = cert.Package.SrcHash
+		}
 	}
 
 	verdict := "UNPROVED"
 	scope := "package"
 	prover := "static-xray"
+	certSchema := ""
+	attVerified := false
 	var backends []string
 	provedCnt, premCnt, premTestedCnt, refCnt := 0, 0, 0, 0
 
@@ -82,6 +93,10 @@ func (s *Store) addPackage(pkgPath, category, desc, fileName, src string, cert *
 		verdict = cert.Result.Verdict
 		scope = cert.Package.Scope
 		prover = cert.Prover.Name + " " + cert.Prover.Version
+		certSchema = cert.Schema
+		if cert.Attestation != nil && cert.Attestation.Verified {
+			attVerified = true
+		}
 		for k := range cert.Backends {
 			backends = append(backends, k)
 		}
@@ -99,12 +114,13 @@ func (s *Store) addPackage(pkgPath, category, desc, fileName, src string, cert *
 		}
 	}
 
+	_, exists := s.packages[pkgPath]
 	pd := &PackageDetail{
 		Summary: PackageSummary{
 			PkgPath:             pkgPath,
 			Category:            category,
 			Description:         desc,
-			SrcHash:             xray.SrcHash,
+			SrcHash:             srcHash,
 			GnoVMCommit:         DefaultGnoVMCommit,
 			ChainVersionMatch:   true,
 			Scope:               scope,
@@ -118,6 +134,8 @@ func (s *Store) addPackage(pkgPath, category, desc, fileName, src string, cert *
 			FindingCount:        len(xray.Findings),
 			CriticalFindings:    critCnt,
 			AttestedOnChain:     certID != "",
+			AttestationVerified: attVerified,
+			CertSchema:          certSchema,
 			CertID:              certID,
 		},
 		SourceFile: fileName,
@@ -127,8 +145,14 @@ func (s *Store) addPackage(pkgPath, category, desc, fileName, src string, cert *
 		Bounties:   []BountyView{},
 		RecheckCmd: recheckCmd,
 	}
+	if exists && s.packages[pkgPath] != nil {
+		pd.Bounties = s.packages[pkgPath].Bounties
+		pd.Summary.BountyRemaining = s.packages[pkgPath].Summary.BountyRemaining
+	}
 	s.packages[pkgPath] = pd
-	s.pkgOrder = append(s.pkgOrder, pkgPath)
+	if !exists {
+		s.pkgOrder = append(s.pkgOrder, pkgPath)
+	}
 }
 
 func (s *Store) seedCurated(gnoproveDir, gnocastDir string) {
@@ -308,6 +332,9 @@ func (s *Store) seedCurated(gnoproveDir, gnocastDir string) {
 		"cert-000006",
 		"gnoprove -recheck -backend carbon corpus/gno.land/r/gnoland/wugnot/wugnot.cert.json",
 	)
+
+	// 7-11. Real Ed25519-signed Aion `aion/cert/v1` dual-backend (Silicon + Carbon) certificates
+	s.seedAionCerts()
 
 	// Seed live GNOT Security Bounties (linking Route B directly to Route A GnoCast & core realms!)
 	s.seedBounty(BountyView{

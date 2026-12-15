@@ -135,6 +135,14 @@ export interface CertRevocation {
   reason: string
 }
 
+export interface CertAttestation {
+  cert_hash: string
+  signer_pubkey?: string
+  signature?: string
+  signed_payload?: string
+  verified: boolean
+}
+
 export interface GnoproveCert {
   schema: string
   package: CertPackage
@@ -143,6 +151,7 @@ export interface GnoproveCert {
   backends?: Record<string, CertBackend>
   result: CertResult
   revoked?: CertRevocation
+  attestation?: CertAttestation
 }
 
 export interface BountyReport {
@@ -196,6 +205,8 @@ export interface PackageSummary {
   critical_findings: number
   bounty_remaining: number
   attested_on_chain: boolean
+  attestation_verified?: boolean
+  cert_schema?: string
   cert_id?: string
 }
 

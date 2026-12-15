@@ -47,6 +47,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/demo/bounties", s.handleDemoCreateBounty)
 	s.mux.HandleFunc("POST /api/demo/bounties/{id}/commit", s.handleDemoCommitReport)
 	s.mux.HandleFunc("GET /api/aion-examples", s.handleAionExamples)
+	s.mux.HandleFunc("POST /api/certs/verify-aion", s.handleVerifyAionCert)
 
 	if s.staticDir != "" {
 		fs := http.FileServer(http.Dir(s.staticDir))
@@ -164,4 +165,22 @@ func (s *Server) handleDemoCommitReport(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleAionExamples(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"blueprints": s.store.Blueprints()})
+}
+
+func (s *Server) handleVerifyAionCert(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 512*1024)
+	var cert store.GnoproveCert
+	if err := json.NewDecoder(r.Body).Decode(&cert); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid aion/cert/v1 JSON")
+		return
+	}
+	if cert.Schema != "aion/cert/v1" {
+		writeErr(w, http.StatusBadRequest, "unsupported schema (expected aion/cert/v1)")
+		return
+	}
+	rep := store.VerifyAionCert(&cert)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"report": rep,
+		"cert":   cert,
+	})
 }

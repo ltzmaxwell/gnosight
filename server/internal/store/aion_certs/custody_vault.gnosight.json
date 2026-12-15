@@ -1,0 +1,92 @@
+{
+  "schema": "aion/cert/v1",
+  "package": {
+    "path": "gno.land/r/ltzmaxwell/custody/vault",
+    "scope": "package",
+    "srcHash": "sha256:1a72b54b1191c19c133bce3fe19938a053cfed51c45e4563c384020216cc9c64",
+    "coverage": "21 proved / 0 notCovered / 0 refused"
+  },
+  "prover": {
+    "name": "aionc",
+    "version": "v0.7.0-114-ge543219",
+    "commit": "e543219",
+    "args": [
+      "check",
+      "--strict-caps",
+      "--viper",
+      "--viper-backend=both"
+    ]
+  },
+  "backend": {
+    "image": "native-viperserver:viperserver.jar",
+    "z3": "available",
+    "timeout": "120s"
+  },
+  "backends": {
+    "aion-lia-smt": {
+      "image": "aionc@v0.7.0-114-ge543219",
+      "z3": "available",
+      "timeout": "60s"
+    },
+    "viper-carbon": {
+      "image": "native-viperserver:viperserver.jar",
+      "z3": "available",
+      "timeout": "120s"
+    },
+    "viper-silicon": {
+      "image": "native-viperserver:viperserver.jar",
+      "z3": "available",
+      "timeout": "120s"
+    }
+  },
+  "result": {
+    "verdict": "PROVED",
+    "summary": "aionc v0.7.0-114-ge543219 (aion-lia-smt-v2): PROVED [21 proved / 0 notCovered / 0 refused] · Ed25519-signed",
+    "proved": [
+      "dequeue_order:ensures@L53:5",
+      "dequeue_order:viper@L52:1",
+      "dequeue_order:viper@L52:1#12",
+      "enqueue_order:viper@L46:1",
+      "enqueue_order:viper@L46:1#13",
+      "key_fingerprint:viper@L74:1",
+      "key_fingerprint:viper@L74:1#14",
+      "masked_audit_tag:viper@L82:1",
+      "masked_audit_tag:viper@L82:1#15",
+      "new_reserve:viper@L11:1",
+      "new_reserve:viper@L11:1#16",
+      "new_tenant_secrets:viper@L66:1",
+      "new_tenant_secrets:viper@L66:1#17",
+      "reserve_deposit:ensures@L19:5",
+      "reserve_deposit:viper@L17:1",
+      "reserve_deposit:viper@L17:1#18",
+      "reserve_withdraw:ensures@L33:5",
+      "reserve_withdraw:viper@L31:1",
+      "reserve_withdraw:viper@L31:1#19",
+      "sign_settlement_receipt:viper@L78:1",
+      "sign_settlement_receipt:viper@L78:1#20"
+    ],
+    "assumed": [],
+    "notCovered": [],
+    "premises": [],
+    "premisesTested": [],
+    "reads": [],
+    "reentrancy": [],
+    "measures": [],
+    "invariants": [],
+    "requires": [],
+    "nopanic": [],
+    "callbacks": [],
+    "refused": [],
+    "vacuity": {
+      "contracts": "PASS",
+      "bodies": "PASS"
+    }
+  },
+  "attestation": {
+    "cert_hash": "sha256:9612a580de01cf17aa26d69c793d17607898029132388cba1eba653697b37334",
+    "signer_pubkey": "29cd3d7d23a5fd986815d1bad9adc2eaf7017d01168dfe79493f3e4d95bd0837",
+    "signature": "f609bddcfc1299d50c949948a9728b79ed3e8b6cd9e95b1c7c059058be285962af651fc6ddc5d173bea8562cb956d36e34e69437bdbe5109b49d4d8a0d525905",
+    "signed_payload": "aion-cert-v1:{\"prover\":\"aion-lia-smt-v2\",\"package\":\"vault\",\"file_hash\":\"sha256:1a72b54b1191c19c133bce3fe19938a053cfed51c45e4563c384020216cc9c64\",\"status\":\"proven\",\"cert_hash\":\"sha256:9612a580de01cf17aa26d69c793d17607898029132388cba1eba653697b37334\",\"prover_info\":{\"builtin\":\"aion-lia-smt-v2\",\"z3_available\":true,\"z3_path\":\"/opt/homebrew/bin/z3\",\"obligations_builtin\":0,\"obligations_z3\":0,\"obligations_viper\":21,\"obligations_unknown\":0,\"viper\":{\"available\":true,\"backend\":\"silicon+carbon\",\"image_or_jar\":\"native-viperserver:viperserver.jar\",\"z3_path\":\"/opt/homebrew/bin/z3\",\"verdict\":\"verified\",\"check_overflow\":true,\"vacuity\":true,\"strict_ai\":true,\"covered\":9,\"vpr_lines\":235,\"verified_fns\":[\"dequeue_order\",\"enqueue_order\",\"key_fingerprint\",\"masked_audit_tag\",\"new_reserve\",\"new_tenant_secrets\",\"reserve_deposit\",\"reserve_withdraw\",\"sign_settlement_receipt\"]}}}",
+    "verified": true
+  }
+}

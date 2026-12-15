@@ -1,0 +1,133 @@
+{
+  "schema": "aion/cert/v1",
+  "package": {
+    "path": "gno.land/r/ltzmaxwell/custody/ledger",
+    "scope": "package",
+    "srcHash": "sha256:628638dc5cdd573917bd7c075679a90c57219b6959560854d673dc71610c4764",
+    "coverage": "45 proved / 0 notCovered / 0 refused"
+  },
+  "prover": {
+    "name": "aionc",
+    "version": "v0.7.0-114-ge543219",
+    "commit": "e543219",
+    "args": [
+      "check",
+      "--strict-caps",
+      "--viper",
+      "--viper-backend=both"
+    ]
+  },
+  "backend": {
+    "image": "native-viperserver:viperserver.jar",
+    "z3": "available",
+    "timeout": "120s"
+  },
+  "backends": {
+    "aion-lia-smt": {
+      "image": "aionc@v0.7.0-114-ge543219",
+      "z3": "available",
+      "timeout": "60s"
+    },
+    "viper-carbon": {
+      "image": "native-viperserver:viperserver.jar",
+      "z3": "available",
+      "timeout": "120s"
+    },
+    "viper-silicon": {
+      "image": "native-viperserver:viperserver.jar",
+      "z3": "available",
+      "timeout": "120s"
+    }
+  },
+  "result": {
+    "verdict": "PROVED",
+    "summary": "aionc v0.7.0-114-ge543219 (aion-lia-smt-v2): PROVED [45 proved / 0 notCovered / 0 refused] · Ed25519-signed",
+    "proved": [
+      "apply_transfer:ensures@L38:5",
+      "apply_transfer:ensures@L39:5",
+      "apply_transfer:ensures@L40:5",
+      "apply_transfer:ensures@L41:5",
+      "apply_transfer:viper@L30:1",
+      "apply_transfer:viper@L30:1#39",
+      "count_funded_accounts:ensures@L94:5",
+      "count_funded_accounts:invariant_base@L100:9",
+      "count_funded_accounts:invariant_base@L101:9",
+      "count_funded_accounts:invariant_step@L100:9",
+      "count_funded_accounts:invariant_step@L101:9",
+      "count_funded_accounts:viper@L92:1",
+      "count_funded_accounts:viper@L92:1#40",
+      "lemma_sum_update:ensures@L20:5",
+      "lemma_sum_update:ensures@L21:5",
+      "lemma_sum_update:viper@L15:1",
+      "lemma_sum_update:viper@L15:1#41",
+      "seq_sum:lemma@L4:1",
+      "seq_sum:viper@L4:1",
+      "seq_sum:viper@L4:1#42",
+      "settle_batch:ensures@L64:5",
+      "settle_batch:ensures@L65:5",
+      "settle_batch:ensures@L66:5",
+      "settle_batch:invariant_base@L73:9",
+      "settle_batch:invariant_base@L74:9",
+      "settle_batch:invariant_base@L75:9",
+      "settle_batch:invariant_base@L76:9",
+      "settle_batch:invariant_step@L73:9",
+      "settle_batch:invariant_step@L74:9",
+      "settle_batch:invariant_step@L75:9",
+      "settle_batch:invariant_step@L76:9",
+      "settle_batch:requires@L83:17",
+      "settle_batch:requires@L83:17#12",
+      "settle_batch:requires@L83:17#13",
+      "settle_batch:requires@L83:17#14",
+      "settle_batch:requires@L83:17#15",
+      "settle_batch:viper@L59:1",
+      "settle_batch:viper@L59:1#43",
+      "total_balance:ensures@L114:5",
+      "total_balance:invariant_base@L120:9",
+      "total_balance:invariant_base@L121:9",
+      "total_balance:invariant_step@L120:9",
+      "total_balance:invariant_step@L121:9",
+      "total_balance:viper@L112:1",
+      "total_balance:viper@L112:1#44"
+    ],
+    "assumed": [],
+    "notCovered": [],
+    "premises": [],
+    "premisesTested": [],
+    "reads": [],
+    "reentrancy": [],
+    "measures": [],
+    "invariants": [
+      "count_funded_accounts:invariant_base@L100:9",
+      "count_funded_accounts:invariant_base@L101:9",
+      "count_funded_accounts:invariant_step@L100:9",
+      "count_funded_accounts:invariant_step@L101:9",
+      "settle_batch:invariant_base@L73:9",
+      "settle_batch:invariant_base@L74:9",
+      "settle_batch:invariant_base@L75:9",
+      "settle_batch:invariant_base@L76:9",
+      "settle_batch:invariant_step@L73:9",
+      "settle_batch:invariant_step@L74:9",
+      "settle_batch:invariant_step@L75:9",
+      "settle_batch:invariant_step@L76:9",
+      "total_balance:invariant_base@L120:9",
+      "total_balance:invariant_base@L121:9",
+      "total_balance:invariant_step@L120:9",
+      "total_balance:invariant_step@L121:9"
+    ],
+    "requires": [],
+    "nopanic": [],
+    "callbacks": [],
+    "refused": [],
+    "vacuity": {
+      "contracts": "PASS",
+      "bodies": "PASS"
+    }
+  },
+  "attestation": {
+    "cert_hash": "sha256:0f9eac5ffcd41ec7f15eea1b88bd6f2a3c65b4b5ae6bb74d70f205b8e02a7ee0",
+    "signer_pubkey": "29cd3d7d23a5fd986815d1bad9adc2eaf7017d01168dfe79493f3e4d95bd0837",
+    "signature": "b61ce0f643b7608a1482cacbee3d860b2393d0696c92f516c56e173411085724c64492cd4f27b73d07a61069a5729f408975e6ee157fd2fdcfcfd498059d7e07",
+    "signed_payload": "aion-cert-v1:{\"prover\":\"aion-lia-smt-v2\",\"package\":\"ledger\",\"file_hash\":\"sha256:628638dc5cdd573917bd7c075679a90c57219b6959560854d673dc71610c4764\",\"status\":\"proven\",\"cert_hash\":\"sha256:0f9eac5ffcd41ec7f15eea1b88bd6f2a3c65b4b5ae6bb74d70f205b8e02a7ee0\",\"prover_info\":{\"builtin\":\"aion-lia-smt-v2\",\"z3_available\":true,\"z3_path\":\"/opt/homebrew/bin/z3\",\"obligations_builtin\":15,\"obligations_z3\":0,\"obligations_viper\":30,\"obligations_unknown\":0,\"viper\":{\"available\":true,\"backend\":\"silicon+carbon\",\"image_or_jar\":\"native-viperserver:viperserver.jar\",\"z3_path\":\"/opt/homebrew/bin/z3\",\"verdict\":\"verified\",\"check_overflow\":true,\"vacuity\":true,\"strict_ai\":true,\"covered\":6,\"vpr_lines\":265,\"verified_fns\":[\"apply_transfer\",\"count_funded_accounts\",\"lemma_sum_update\",\"seq_sum\",\"settle_batch\",\"total_balance\"]}}}",
+    "verified": true
+  }
+}

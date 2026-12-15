@@ -75,10 +75,11 @@ make build
   --static ./web/dist \
   --addr 127.0.0.1:8888 \
   --gnoprove-dir ../gnoprove-public \
-  --gnocast-dir ../gnocast
+  --gnocast-dir ../gnocast \
+  --aion-certs-dir /tmp/aion-gnosight-bundles
 ```
 
-Then open **http://127.0.0.1:8888** in your browser.
+Then open **http://127.0.0.1:8888** in your browser. Out of the box, GnoSight ships with 5 real dual-backend (`viper-silicon` + `viper-carbon`) Ed25519-signed `aion/cert/v1` proof bundles (`clearing` + `custody/{ledger,audit,policy,vault}`) independently verified via `crypto/ed25519` at load time, plus a live `POST /api/certs/verify-aion` verification endpoint.
 
 ### 4. Deploy Native Realms to `gnoland-1`
 
@@ -100,4 +101,4 @@ CHAIN_ID=gnoland-1 REMOTE=https://rpc.gno.land:443 KEY_NAME=maxwell ./scripts/de
 
 - [`ltzmaxwell/gnocast`](https://github.com/ltzmaxwell/gnocast) — Native `gno.land` constant-product prediction market inspected live inside GnoSight.
 - `gnoprove` — SMT/Viper-based formal verifier for Gno (`gnoprove/cert/v2`).
-- `aion` — Capability-safe smart contract language compiling directly to annotated `.gno` via `aion emit-gno`.
+- [`ltzmaxwell/aion`](https://github.com/ltzmaxwell/aion) — Capability-isolated, zero-GC verified systems language exporting dual-backend Ed25519-signed `aion/cert/v1` certificates via `aionc cert export-gnosight` and annotated `.gno` via `aionc emit-gno`.

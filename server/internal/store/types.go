@@ -2,15 +2,26 @@ package store
 
 import "github.com/ltzmaxwell/gnosight/server/internal/analyzer"
 
-// GnoproveCert mirrors ltzmaxwell/gnoprove's exact `gnoprove/cert/v2` schema.
+// GnoproveCert mirrors ltzmaxwell/gnoprove's `gnoprove/cert/v2` and ltzmaxwell/aion's `aion/cert/v1` schema.
 type GnoproveCert struct {
-	Schema   string                 `json:"schema"`
-	Package  CertPackage            `json:"package"`
-	Prover   CertProver             `json:"prover"`
-	Backend  CertBackend            `json:"backend"`
-	Backends map[string]CertBackend `json:"backends,omitempty"`
-	Result   CertResult             `json:"result"`
-	Revoked  *CertRevocation        `json:"revoked,omitempty"`
+	Schema      string                 `json:"schema"`
+	Package     CertPackage            `json:"package"`
+	Prover      CertProver             `json:"prover"`
+	Backend     CertBackend            `json:"backend"`
+	Backends    map[string]CertBackend `json:"backends,omitempty"`
+	Result      CertResult             `json:"result"`
+	Revoked     *CertRevocation        `json:"revoked,omitempty"`
+	Attestation *CertAttestation       `json:"attestation,omitempty"`
+}
+
+// CertAttestation carries Ed25519 cryptographic attestation emitted by `aionc cert export-gnosight`.
+// GnoSight independently verifies `Signature` over `SignedPayload` via `ed25519.Verify` rather than trusting `Verified`.
+type CertAttestation struct {
+	CertHash      string `json:"cert_hash"`
+	SignerPubKey  string `json:"signer_pubkey,omitempty"`
+	Signature     string `json:"signature,omitempty"`
+	SignedPayload string `json:"signed_payload,omitempty"`
+	Verified      bool   `json:"verified"`
 }
 
 type CertPackage struct {
@@ -129,6 +140,8 @@ type PackageSummary struct {
 	CriticalFindings    int      `json:"critical_findings"`
 	BountyRemaining     int64    `json:"bounty_remaining"`
 	AttestedOnChain     bool     `json:"attested_on_chain"`
+	AttestationVerified bool     `json:"attestation_verified"`
+	CertSchema          string   `json:"cert_schema,omitempty"`
 	CertID              string   `json:"cert_id,omitempty"`
 }
 

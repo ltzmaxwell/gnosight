@@ -75,6 +75,23 @@ func TestGnoSightAPIEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusCreated || !bytes.Contains(rec.Body.Bytes(), []byte("Test Escrow")) {
 		t.Fatalf("create bounty failed: %d %s", rec.Code, rec.Body.String())
 	}
+
+	// 7. Inspect real embedded Aion Ed25519-signed dual-backend certificate & verify via POST /api/certs/verify-aion
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest("GET", "/api/packages/inspect?path=gno.land/r/ltzmaxwell/clearing", nil))
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"attestation_verified":true`)) {
+		t.Fatalf("expected clearing Aion package with attestation_verified=true, got %d %s", rec.Code, rec.Body.String())
+	}
+	var clearingDetail store.PackageDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &clearingDetail); err != nil || clearingDetail.Cert == nil {
+		t.Fatalf("unmarshal clearing detail: %v", err)
+	}
+	certRaw, _ := json.Marshal(clearingDetail.Cert)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest("POST", "/api/certs/verify-aion", bytes.NewReader(certRaw)))
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"signature_verified":true`)) || !bytes.Contains(rec.Body.Bytes(), []byte(`"effective_verdict":"PROVED"`)) {
+		t.Fatalf("verify-aion valid cert failed: %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestStaticSPAServing(t *testing.T) {

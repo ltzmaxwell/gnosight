@@ -106,6 +106,19 @@ export function PackageInspectPage({
             </h1>
             <VerdictBadge verdict={summary.verdict} size="md" />
             <ScopeBadge scope={summary.scope} />
+            {cert?.attestation && (
+              cert.attestation.verified ? (
+                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Ed25519 Verified
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-md border border-rose-500/45 bg-rose-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-rose-300">
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  Ed25519 Unverified
+                </span>
+              )
+            )}
           </div>
           <p className="mt-1.5 max-w-3xl text-xs leading-relaxed text-slate-400">
             {summary.description}
@@ -559,6 +572,47 @@ export function PackageInspectPage({
                       )}
                     </div>
                   </div>
+
+                  {cert.attestation && (
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between font-semibold text-slate-300">
+                        <span>Cryptographic Attestation (Ed25519)</span>
+                        <span
+                          className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                            cert.attestation.verified
+                              ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                              : 'border border-rose-500/40 bg-rose-500/15 text-rose-300'
+                          }`}
+                        >
+                          {cert.attestation.verified ? 'VERIFIED' : 'UNVERIFIED'}
+                        </span>
+                      </div>
+                      <div className="space-y-1 rounded border border-slate-800 bg-slate-950 px-2.5 py-2 font-mono text-[11px] text-slate-400">
+                        <div>
+                          <span className="text-slate-500">cert_hash:</span>{' '}
+                          <span className="text-slate-200" title={cert.attestation.cert_hash}>
+                            {formatShortHash(cert.attestation.cert_hash, 18)}
+                          </span>
+                        </div>
+                        {cert.attestation.signer_pubkey && (
+                          <div>
+                            <span className="text-slate-500">signer_pubkey:</span>{' '}
+                            <span className="text-cyan-300" title={cert.attestation.signer_pubkey}>
+                              {formatShortHash(cert.attestation.signer_pubkey, 18)}
+                            </span>
+                          </div>
+                        )}
+                        {cert.attestation.signature && (
+                          <div>
+                            <span className="text-slate-500">signature:</span>{' '}
+                            <span className="text-slate-300" title={cert.attestation.signature}>
+                              {formatShortHash(cert.attestation.signature, 18)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
