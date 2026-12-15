@@ -10,6 +10,7 @@ GnoSight is a native `gno.land` (`gnoland-1`) security and formal-verification w
    - Immutable attestation ledger matching `gnoprove/cert/v2` and `aion/cert/v1` schemas.
    - Binds every certificate to exact `srcHash` + `gnovm_commit` + dual SMT backends (`silicon` / `carbon`) + `proved` / `assumed` / `premises` / `premisesTested` / `refused` / `vacuity` counts.
    - **Enforces Radical Honesty in contract logic**: any `scope: "excerpt"` certificate or certificate with unchecked premises/refusals claiming `PROVED` is automatically downgraded to `PARTIAL`.
+   - Isolates curated proofs in `byPkgTrusted` (grief-proof against untrusted submissions) and exports `TrustedPaths()` / `:trusted` directly formatted for `gnoweb -trusted-paths`.
    - Supports transparent `RevokeCertificate(certID, reason)` when a prover soundness gap invalidates prior proofs (e.g., foreign package mutation rechecks).
 
 2. **Native GNOT Security & Counterexample Bounty Escrows (`gno.land/r/ltzmaxwell/gnosight/bounties`)**
@@ -24,7 +25,7 @@ GnoSight is a native `gno.land` (`gnoland-1`) security and formal-verification w
      - **Closure Captures** (`<~var>` free variables captured across closure boundaries)
      - **Crossing & Banker** (`cur realm` crossing entrypoints, `banker.NewBanker`, `OriginSend`)
      - **`gnoprove` Specs** (`// @ requires`, `ensures`, `nopanic`, `decreases`, `invariant`, `preserves`)
-     - **Static Security Findings** (`GNO-001` persisted banker, `GNO-002` unguarded `OriginSend`/`OriginCaller`, `GNO-003` missing `IsUserCall()`, `GNO-004` CEI state mutation after `SendCoins`, `GNO-005` loop `append` gas amplification `#6613`).
+     - **Static Security Findings (`GNO-001..GNO-011`)**: `GNO-001` persisted banker, `GNO-002` unguarded `OriginSend`/`OriginCaller`, `GNO-003` missing `IsUserCall()`, `GNO-004` branch-aware CEI state mutation after `SendCoins`, `GNO-005` loop `append` gas amplification `#6613`, `GNO-006` missing `cur.IsCurrent()`, `GNO-007` unsanitized `Render()` Markdown, `GNO-008` `strings.Repeat` subtraction panic, `GNO-009` exported GRC20/GRC721 capability, `GNO-010` unguarded non-payable coin trap, and `GNO-011` unsupported `ufmt` verbs & `cur`/`cap` shadowing.
 
 4. **Industrial Web Workbench (`web/`)**
    - **Trust Ledger (`/`)** — Filter packages by verdict (`PROVED` / `PARTIAL` / `REVOKED`), scope (`package` / `excerpt`), proof metrics, findings, and attached GNOT bounties.

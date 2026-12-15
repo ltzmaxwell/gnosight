@@ -172,7 +172,7 @@ export const LAYER_META: Record<
     activeClass: 'border-rose-500/50 bg-rose-500/15 text-rose-200',
     pillClass: 'border-rose-500/50 bg-rose-500/20 text-rose-200',
     dotClass: 'bg-rose-400',
-    description: 'Static GnoVM security analyzer alerts (GNO-001..GNO-005)',
+    description: 'Static GnoVM security analyzer alerts (GNO-001..GNO-011)',
   },
 }
 

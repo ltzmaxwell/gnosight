@@ -624,7 +624,7 @@ export function PackageInspectPage({
                     </div>
                     {!xray.findings?.length ? (
                       <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-emerald-300">
-                        Zero static GnoVM security findings (GNO-001..GNO-005 passed).
+                        Zero static GnoVM security findings (GNO-001..GNO-011 passed).
                       </div>
                     ) : (
                       <div className="space-y-2">

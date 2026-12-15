@@ -96,6 +96,44 @@ func QuickDeposit(cur realm, note string) int64 {
 `,
   },
   {
+    id: 'hackathon-bug-zoo',
+    label: 'Hackathon Audit Suite',
+    fileName: 'hackathon_pitfalls.gno',
+    badge: 'GNO-006..011',
+    code: `package badgeboard
+
+import (
+	"chain/banker"
+	"strings"
+
+	"gno.land/p/demo/tokens/grc721"
+	"gno.land/p/nt/ufmt/v0"
+)
+
+// GNO-009: Exporting a mutable GRC721/GRC20 handle lets any external realm call Mint/Burn directly!
+var BadgeToken = grc721.NewBasicNFT("CouncilBadge", "CBDG")
+var latestBio string
+
+// GNO-006 (missing cur.IsCurrent) + GNO-010 (non-payable coin trap) + GNO-011 (shadows builtin cap)
+func UpdateBio(cur realm, bio string, cap int) {
+	_ = cap
+	_ = banker.NewReadonlyBanker()
+	latestBio = bio
+}
+
+// GNO-008 (strings.Repeat subtraction panic on IDs > 6 chars) + GNO-011 (unsupported ufmt %06d & local cur)
+func FormatBadgeID(seq string) string {
+	cur := strings.Repeat("0", 6-len(seq)) + seq
+	return ufmt.Sprintf("BADGE-%06d-%s", 7, cur)
+}
+
+// GNO-007: Unsanitized Render() lets user input inject <gno-button> or phishing Markdown!
+func Render(path string) string {
+	return "# Profile\n\n" + latestBio + "\n\n" + ufmt.Sprintf("path: %s", path)
+}
+`,
+  },
+  {
     id: 'verified-escrow',
     label: 'Verified Escrow (Clean)',
     fileName: 'verified_escrow.gno',
@@ -113,6 +151,18 @@ import (
 var balances = avl.NewTree()
 var totalEscrow int64
 
+func assertCurrent(cur realm) {
+	if !cur.IsCurrent() {
+		panic("escrow: stale or forged realm handle")
+	}
+}
+
+func assertNoCoins(cur realm) {
+	if cur.Previous().IsUserCall() && len(unsafe.OriginSend()) > 0 {
+		panic("escrow: non-payable call refuses attached coins")
+	}
+}
+
 // @ requires amount > 0
 // @ ensures totalEscrow == old(totalEscrow) + amount
 // @ nopanic
@@ -127,8 +177,9 @@ func credit(who address, amount int64) int64 {
 	return next
 }
 
-// Deposit enforces AssertOriginCall + IsUserCall before reading OriginSend.
+// Deposit enforces cur.IsCurrent() + AssertOriginCall + IsUserCall before reading OriginSend.
 func Deposit(cur realm) int64 {
+	assertCurrent(cur)
 	runtime.AssertOriginCall()
 	prev := cur.Previous()
 	if !prev.IsUserCall() {
@@ -145,6 +196,8 @@ func Deposit(cur realm) int64 {
 // @ requires amount > 0
 // @ ensures totalEscrow >= 0
 func Withdraw(cur realm, amount int64) {
+	assertCurrent(cur)
+	assertNoCoins(cur)
 	prev := cur.Previous()
 	if !prev.IsUserCall() {
 		panic("escrow: direct EOA call required")
@@ -238,7 +291,7 @@ export function XRayLabPage() {
               Live GnoVM IR X-Ray &amp; Security Lab
             </h1>
             <p className="mt-1.5 max-w-3xl text-xs leading-relaxed text-slate-400">
-              Paste any <code>.gno</code> contract to project its GnoVM persistence surface, closure captures (<code>&lt;~var&gt;</code>), crossing/banker boundaries, <code>// @</code> specification clauses, and static security alerts (<code>GNO-001</code>..<code>GNO-005</code>). Nothing is ever compiled or executed on the server.
+              Paste any <code>.gno</code> contract to project its GnoVM persistence surface, closure captures (<code>&lt;~var&gt;</code>), crossing/banker boundaries, <code>// @</code> specification clauses, and static security alerts (<code>GNO-001</code>..<code>GNO-011</code>). Nothing is ever compiled or executed on the server.
             </p>
           </div>
 
@@ -329,7 +382,7 @@ export function XRayLabPage() {
 
               {report.findings.length === 0 ? (
                 <p className="mt-2.5 text-xs text-slate-400">
-                  All 5 GnoVM security rules (GNO-001 persisted banker, GNO-002 unguarded OriginSend, GNO-003 missing IsUserCall, GNO-004 CEI ordering, GNO-005 loop append amplification) passed cleanly.
+                  All 11 GnoVM security rules (GNO-001 persisted banker, GNO-002 unguarded OriginSend, GNO-003 missing IsUserCall, GNO-004 CEI ordering, GNO-005 loop append amplification, GNO-006 missing cur.IsCurrent, GNO-007 unsanitized Render Markdown, GNO-008 strings.Repeat subtraction panic, GNO-009 exported token/NFT capability, GNO-010 non-payable coin trap, GNO-011 ufmt &amp; cur/cap portability traps) passed cleanly.
                 </p>
               ) : (
                 <div className="mt-3 space-y-2">

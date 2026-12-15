@@ -11,6 +11,7 @@ import (
 	"go/parser"
 	"go/token"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -85,7 +86,7 @@ type XRayReport struct {
 }
 
 // Analyze parses a single .gno source file and emits its IR X-Ray overlay projection
-// plus static GnoVM security findings.
+// plus static GnoVM security findings (GNO-001 through GNO-011).
 func Analyze(fileName, src string) XRayReport {
 	sum := sha256.Sum256([]byte(src))
 	lines := strings.Split(src, "\n")
@@ -110,14 +111,23 @@ func Analyze(fileName, src string) XRayReport {
 		return rep
 	}
 	rep.PackageName = file.Name.Name
+	isTestFile := strings.HasSuffix(fileName, "_test.gno")
 
 	// 1. Imports
+	hasCoinImports := false
+	hasSanitizeImport := false
 	for _, imp := range file.Imports {
 		p := strings.Trim(imp.Path.Value, `"`)
 		rep.Imports = append(rep.Imports, p)
+		if p == "chain/banker" || p == "chain/runtime/unsafe" {
+			hasCoinImports = true
+		}
+		if strings.Contains(p, "markdown/sanitize") || strings.Contains(p, "p/moul/md") {
+			hasSanitizeImport = true
+		}
 	}
 
-	// 2. Package-level persisted vars
+	// 2. Package-level persisted vars (+ GNO-001 persisted banker, GNO-009 exported token/NFT capability)
 	pkgVars := map[string]bool{}
 	for _, decl := range file.Decls {
 		gd, ok := decl.(*ast.GenDecl)
@@ -129,15 +139,22 @@ func Analyze(fileName, src string) XRayReport {
 			if !ok {
 				continue
 			}
-			typeStr := exprString(vs.Type)
-			if typeStr == "" && len(vs.Values) > 0 {
-				typeStr = inferInitType(vs.Values[0])
-			}
-			kind := classifyVarKind(typeStr)
-			for _, ident := range vs.Names {
+			explicitType := exprString(vs.Type)
+			for idx, ident := range vs.Names {
 				if ident.Name == "_" {
 					continue
 				}
+				typeStr := explicitType
+				initStr := ""
+				if idx < len(vs.Values) {
+					initStr = inferInitType(vs.Values[idx])
+				} else if len(vs.Values) > 0 {
+					initStr = inferInitType(vs.Values[0])
+				}
+				if typeStr == "" {
+					typeStr = initStr
+				}
+				kind := classifyVarKind(typeStr)
 				line := fset.Position(ident.Pos()).Line
 				pkgVars[ident.Name] = true
 				rep.PersistedVars = append(rep.PersistedVars, PersistedVar{
@@ -163,6 +180,70 @@ func Analyze(fileName, src string) XRayReport {
 						Detail:      fmt.Sprintf("Package variable `%s` holds a banker capability. Persisting a banker grants irrevocable spending authority that bypasses future pause/access checks.", ident.Name),
 						Remediation: "Mint `banker.NewBanker(banker.BankerTypeRealmSend, cur)` locally right before SendCoins and never store it in package-level vars.",
 					})
+				} else if !isTestFile && ast.IsExported(ident.Name) && isDangerousExportedTokenVar(typeStr, initStr) {
+					rep.Findings = append(rep.Findings, SecurityFinding{
+						RuleID:      "GNO-009",
+						Severity:    "HIGH",
+						Title:       "Exported token/NFT ledger variable exposes direct Mint/Burn capability",
+						Line:        line,
+						Detail:      fmt.Sprintf("Exported package variable `%s` (%s) exposes a mutable GRC20/GRC721 token or PrivateLedger handle directly to external realms, allowing callers to bypass realm admin or soulbound guards.", ident.Name, typeStr),
+						Remediation: "Make token/NFT/PrivateLedger globals unexported and expose only read-only `UserTeller` or guarded wrapper functions.",
+					})
+				}
+			}
+		}
+	}
+
+	// 2b. Pre-pass over same-file helper functions with transitive fixed-point propagation
+	// so multi-hop guard helpers (e.g. assertAdmin -> assertCurrent + assertNoCoins)
+	// are recognized without false positives.
+	helperChecksCurrent := map[string]bool{}
+	helperChecksOriginSend := map[string]bool{}
+	helperSanitizes := map[string]bool{}
+	helperCallees := map[string][]string{}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || fn.Recv != nil {
+			continue
+		}
+		fnName := fn.Name.Name
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ce, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel := exprString(ce.Fun)
+			if strings.HasSuffix(sel, ".IsCurrent") {
+				helperChecksCurrent[fnName] = true
+			}
+			if strings.HasSuffix(sel, ".OriginSend") {
+				helperChecksOriginSend[fnName] = true
+			}
+			lowSel := strings.ToLower(sel)
+			if strings.Contains(lowSel, "sanitize") || strings.Contains(lowSel, "escape") {
+				helperSanitizes[fnName] = true
+			}
+			if id, ok := ce.Fun.(*ast.Ident); ok {
+				helperCallees[fnName] = append(helperCallees[fnName], id.Name)
+			}
+			return true
+		})
+	}
+	for changed := true; changed; {
+		changed = false
+		for caller, callees := range helperCallees {
+			for _, callee := range callees {
+				if helperChecksCurrent[callee] && !helperChecksCurrent[caller] {
+					helperChecksCurrent[caller] = true
+					changed = true
+				}
+				if helperChecksOriginSend[callee] && !helperChecksOriginSend[caller] {
+					helperChecksOriginSend[caller] = true
+					changed = true
+				}
+				if helperSanitizes[callee] && !helperSanitizes[caller] {
+					helperSanitizes[caller] = true
+					changed = true
 				}
 			}
 		}
@@ -203,6 +284,13 @@ func Analyze(fileName, src string) XRayReport {
 		}
 	}
 
+	// Track file-level Render() sanitization for GNO-007
+	hasRenderExport := false
+	renderExportLine := 0
+	renderHasSanitizeCall := hasSanitizeImport
+	firstUnsanitizedRenderLine := 0
+	firstUnsanitizedRenderFunc := ""
+
 	// 4. Walk every function declaration for crossing sites, captures, and GnoVM security rules
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
@@ -221,6 +309,10 @@ func Analyze(fileName, src string) XRayReport {
 				HasSpec:    specByFunc[fnName] > 0,
 				SpecCount:  specByFunc[fnName],
 			})
+			if fnName == "Render" {
+				hasRenderExport = true
+				renderExportLine = fnLine
+			}
 		}
 
 		if isCrossing {
@@ -239,6 +331,36 @@ func Analyze(fileName, src string) XRayReport {
 			})
 		}
 
+		// GNO-011 (part A): Check parameter names for Gno reserved/builtin shadowing (`cap`, misplaced `cur`)
+		if !isTestFile && fn.Type.Params != nil {
+			for pIdx, field := range fn.Type.Params.List {
+				for _, pname := range field.Names {
+					pLine := fset.Position(pname.Pos()).Line
+					if pname.Name == "cap" {
+						rep.Findings = append(rep.Findings, SecurityFinding{
+							RuleID:      "GNO-011",
+							Severity:    "MEDIUM",
+							Title:       "Parameter shadows builtin identifier `cap`",
+							Line:        pLine,
+							Func:        fnName,
+							Detail:      fmt.Sprintf("`%s` names a parameter `cap`, shadowing the Go/Gno builtin `cap()` and breaking strict GnoVM builds.", fnName),
+							Remediation: "Rename the parameter (e.g., `limit`, `maxCap`, `capacity`).",
+						})
+					} else if pname.Name == "cur" && !(pIdx == 0 && exprString(field.Type) == "realm") {
+						rep.Findings = append(rep.Findings, SecurityFinding{
+							RuleID:      "GNO-011",
+							Severity:    "MEDIUM",
+							Title:       "Non-realm parameter named `cur` risks GnoVM v1.8.1/develop collision",
+							Line:        pLine,
+							Func:        fnName,
+							Detail:      fmt.Sprintf("`%s` declares a non-realm parameter named `cur`, which collides with crossing-realm conventions across GnoVM versions.", fnName),
+							Remediation: "Reserve `cur` strictly for the leading `cur realm` parameter; rename this parameter (e.g., `current`, `curr`).",
+						})
+					}
+				}
+			}
+		}
+
 		if fn.Body == nil {
 			continue
 		}
@@ -247,16 +369,19 @@ func Analyze(fileName, src string) XRayReport {
 		localDecls := collectLocals(fn)
 		hasAssertOrigin := false
 		hasIsUserCall := false
+		hasCurrentCheck := false
+		hasCoinGuard := false
 		var originSendLines []int
 		var originCallerLines []int
-		var sendCoinsLine int
-		var firstStateWriteAfterSend int
 		var hasStateWrite bool
+
+		isRenderFn := fn.Recv == nil && (fnName == "Render" || strings.HasPrefix(fnName, "render"))
 
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.CallExpr:
 				selStr := exprString(x.Fun)
+				lowSel := strings.ToLower(selStr)
 				line := fset.Position(x.Pos()).Line
 				switch {
 				case selStr == "cross":
@@ -291,7 +416,10 @@ func Analyze(fileName, src string) XRayReport {
 					hasAssertOrigin = true
 				case strings.HasSuffix(selStr, ".IsUserCall"):
 					hasIsUserCall = true
+				case strings.HasSuffix(selStr, ".IsCurrent"):
+					hasCurrentCheck = true
 				case strings.HasSuffix(selStr, ".OriginSend"):
+					hasCoinGuard = true
 					originSendLines = append(originSendLines, line)
 					rep.CrossingSites = append(rep.CrossingSites, CrossingSite{
 						Kind: "origin_send",
@@ -308,21 +436,128 @@ func Analyze(fileName, src string) XRayReport {
 					})
 				case strings.HasSuffix(selStr, ".OriginCaller"):
 					originCallerLines = append(originCallerLines, line)
-				case strings.HasSuffix(selStr, ".SendCoins"):
-					if sendCoinsLine == 0 {
-						sendCoinsLine = line
+				}
+
+				// Recognize same-file or cross-file helper guards for GNO-006 & GNO-010
+				if helperChecksCurrent[selStr] ||
+					strings.Contains(lowSel, "assertcurrent") ||
+					strings.Contains(lowSel, "requirecurrent") ||
+					strings.Contains(lowSel, "checkcurrent") {
+					hasCurrentCheck = true
+				}
+				if helperChecksOriginSend[selStr] ||
+					strings.Contains(lowSel, "nocoins") ||
+					strings.Contains(lowSel, "nosend") ||
+					strings.Contains(lowSel, "exactugnot") ||
+					strings.Contains(lowSel, "requireugnot") ||
+					strings.Contains(lowSel, "assertcoins") ||
+					strings.Contains(lowSel, "checkcoins") {
+					hasCoinGuard = true
+				}
+
+				// GNO-008: strings.Repeat(..., N - len(...)) negative count panic risk
+				if !isTestFile && selStr == "strings.Repeat" && len(x.Args) == 2 {
+					if isSubtractionExpr(x.Args[1]) {
+						rep.Findings = append(rep.Findings, SecurityFinding{
+							RuleID:      "GNO-008",
+							Severity:    "MEDIUM",
+							Title:       "Unclamped subtraction in strings.Repeat() risks negative-count panic",
+							Line:        line,
+							Func:        fnName,
+							Detail:      fmt.Sprintf("`%s` passes a subtraction expression directly into `strings.Repeat`. Once the subtracted value exceeds the target width, GnoVM panics with `strings: negative Repeat count`.", fnName),
+							Remediation: "Clamp the repeat count (`if pad > 0 { ... }`) or use a padding loop (`for len(s) < width { s = \"0\" + s }`).",
+						})
+					}
+				}
+
+				// GNO-011 (part B): Unsupported Go format verbs passed to ufmt.*
+				if !isTestFile && isUfmtFormatCall(selStr) {
+					argIdx := 0
+					if selStr == "ufmt.Fprintf" {
+						argIdx = 1
+					}
+					if argIdx < len(x.Args) {
+						if lit, ok := x.Args[argIdx].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							if unquoted, err := strconv.Unquote(lit.Value); err == nil {
+								if badVerb := findUnsupportedUfmtVerb(unquoted); badVerb != "" {
+									rep.Findings = append(rep.Findings, SecurityFinding{
+										RuleID:      "GNO-011",
+										Severity:    "MEDIUM",
+										Title:       "Unsupported format verb in ufmt call",
+										Line:        line,
+										Func:        fnName,
+										Detail:      fmt.Sprintf("`%s` passes `%s` to `%s`, which is unsupported by `p/nt/ufmt/v0` (no width/precision/float verbs) and produces corrupted `%%!`-style output on GnoVM.", fnName, badVerb, selStr),
+										Remediation: "Use only ufmt-supported verbs (`%s`, `%d`, `%t`, `%v`, `%q`, `%T`, `%x`, `%X`, `%c`, `%U`, `%e`) and format fixed-width padding or decimals with integer arithmetic.",
+									})
+								}
+							}
+						}
+					}
+				}
+
+				// GNO-007 helper tracking inside Render / render*
+				if !isTestFile && isRenderFn {
+					if helperSanitizes[selStr] || strings.Contains(lowSel, "sanitize") || strings.Contains(lowSel, "escape") {
+						renderHasSanitizeCall = true
+					}
+					if !renderHasSanitizeCall && firstUnsanitizedRenderLine == 0 {
+						if isUfmtFormatCall(selStr) && len(x.Args) >= 2 {
+							if lit, ok := x.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+								if unquoted, err := strconv.Unquote(lit.Value); err == nil &&
+									(strings.Contains(unquoted, "%s") || strings.Contains(unquoted, "%v") || strings.Contains(unquoted, "%q")) {
+									firstUnsanitizedRenderLine = line
+									firstUnsanitizedRenderFunc = fnName
+								}
+							}
+						} else if strings.HasSuffix(selStr, ".WriteString") && len(x.Args) == 1 && hasDynamicStringExpr(x.Args[0]) {
+							firstUnsanitizedRenderLine = line
+							firstUnsanitizedRenderFunc = fnName
+						}
+					}
+				}
+
+			case *ast.ReturnStmt:
+				if !isTestFile && isRenderFn && !renderHasSanitizeCall && firstUnsanitizedRenderLine == 0 {
+					for _, res := range x.Results {
+						if hasDynamicStringConcat(res) {
+							firstUnsanitizedRenderLine = fset.Position(x.Pos()).Line
+							firstUnsanitizedRenderFunc = fnName
+							break
+						}
 					}
 				}
 
 			case *ast.AssignStmt:
 				line := fset.Position(x.Pos()).Line
 				for i, lhs := range x.Lhs {
+					if !isTestFile && x.Tok == token.DEFINE {
+						if id, ok := lhs.(*ast.Ident); ok {
+							if id.Name == "cap" {
+								rep.Findings = append(rep.Findings, SecurityFinding{
+									RuleID:      "GNO-011",
+									Severity:    "MEDIUM",
+									Title:       "Local variable shadows builtin identifier `cap`",
+									Line:        line,
+									Func:        fnName,
+									Detail:      fmt.Sprintf("`%s` defines local variable `cap`, shadowing the builtin `cap()`.", fnName),
+									Remediation: "Rename the local variable (e.g., `limit`, `maxCap`).",
+								})
+							} else if id.Name == "cur" {
+								rep.Findings = append(rep.Findings, SecurityFinding{
+									RuleID:      "GNO-011",
+									Severity:    "MEDIUM",
+									Title:       "Local variable named `cur` risks GnoVM v1.8.1/develop collision",
+									Line:        line,
+									Func:        fnName,
+									Detail:      fmt.Sprintf("`%s` defines a local variable named `cur`, which causes compiler errors or realm-handle shadowing across GnoVM versions.", fnName),
+									Remediation: "Rename the local variable (e.g., `current`, `curr`).",
+								})
+							}
+						}
+					}
 					lhsName := rootIdentName(lhs)
 					if pkgVars[lhsName] {
 						hasStateWrite = true
-						if sendCoinsLine > 0 && line > sendCoinsLine && firstStateWriteAfterSend == 0 {
-							firstStateWriteAfterSend = line
-						}
 						if i < len(x.Rhs) && strings.Contains(exprString(x.Rhs[i]), "banker.NewBanker") {
 							rep.Findings = append(rep.Findings, SecurityFinding{
 								RuleID:      "GNO-001",
@@ -332,6 +567,34 @@ func Analyze(fileName, src string) XRayReport {
 								Func:        fnName,
 								Detail:      fmt.Sprintf("`%s` stores a minted Banker into package global `%s`, creating an irrevocable spending capability.", fnName, lhsName),
 								Remediation: "Keep Banker strictly in a local variable and discard it before returning.",
+							})
+						}
+					}
+				}
+
+			case *ast.ValueSpec:
+				if !isTestFile {
+					for _, id := range x.Names {
+						vLine := fset.Position(id.Pos()).Line
+						if id.Name == "cap" {
+							rep.Findings = append(rep.Findings, SecurityFinding{
+								RuleID:      "GNO-011",
+								Severity:    "MEDIUM",
+								Title:       "Local variable shadows builtin identifier `cap`",
+								Line:        vLine,
+								Func:        fnName,
+								Detail:      fmt.Sprintf("`%s` declares local variable `cap`, shadowing the builtin `cap()`.", fnName),
+								Remediation: "Rename the local variable (e.g., `limit`, `maxCap`).",
+							})
+						} else if id.Name == "cur" {
+							rep.Findings = append(rep.Findings, SecurityFinding{
+								RuleID:      "GNO-011",
+								Severity:    "MEDIUM",
+								Title:       "Local variable named `cur` risks GnoVM v1.8.1/develop collision",
+								Line:        vLine,
+								Func:        fnName,
+								Detail:      fmt.Sprintf("`%s` declares a local variable named `cur`, which collides with crossing-realm conventions across GnoVM versions.", fnName),
+								Remediation: "Rename the local variable (e.g., `current`, `curr`).",
 							})
 						}
 					}
@@ -391,7 +654,7 @@ func Analyze(fileName, src string) XRayReport {
 			return true
 		})
 
-		// Emit OriginSend / OriginCaller findings for this function (skipping internal helpers if clearly named require*)
+		// Emit OriginSend / OriginCaller findings for this function (skipping internal helpers if clearly named require*/assert*)
 		for _, line := range originSendLines {
 			if !hasAssertOrigin && !strings.HasPrefix(fnName, "require") && !strings.HasPrefix(fnName, "assert") {
 				rep.Findings = append(rep.Findings, SecurityFinding{
@@ -429,18 +692,66 @@ func Analyze(fileName, src string) XRayReport {
 				})
 			}
 		}
-		if sendCoinsLine > 0 && firstStateWriteAfterSend > 0 {
+		if sendLine, writeLine := findCEIViolation(fn.Body.List, pkgVars, fset); sendLine > 0 && writeLine > 0 {
 			rep.Findings = append(rep.Findings, SecurityFinding{
 				RuleID:      "GNO-004",
 				Severity:    "HIGH",
 				Title:       "State mutation after SendCoins (Checks-Effects-Interactions violation)",
-				Line:        firstStateWriteAfterSend,
+				Line:        writeLine,
 				Func:        fnName,
-				Detail:      fmt.Sprintf("`%s` mutates package state at line %d after calling `SendCoins` at line %d.", fnName, firstStateWriteAfterSend, sendCoinsLine),
+				Detail:      fmt.Sprintf("`%s` mutates package state at line %d after calling `SendCoins` at line %d.", fnName, writeLine, sendLine),
 				Remediation: "Update all balances, flags, and accounting totals strictly BEFORE calling `SendCoins`.",
 			})
 		}
+
+		// GNO-006: Exported crossing entrypoint missing cur.IsCurrent()
+		if !isTestFile && ast.IsExported(fnName) && fn.Recv == nil && isCrossing && !hasCurrentCheck {
+			rep.Findings = append(rep.Findings, SecurityFinding{
+				RuleID:      "GNO-006",
+				Severity:    "HIGH",
+				Title:       "Crossing entrypoint missing cur.IsCurrent() validation",
+				Line:        fnLine,
+				Func:        fnName,
+				Detail:      fmt.Sprintf("Exported crossing function `%s(cur realm, ...)` never verifies `cur.IsCurrent()`, leaving it exposed to stale or forged realm handles.", fnName),
+				Remediation: "Call `if !cur.IsCurrent() { panic(...) }` (or a shared `assertCurrent(cur)` helper) at the start of every exported crossing function.",
+			})
+		}
+
+		// GNO-010: Non-payable crossing function in coin-handling realm lacks attached-coin guard
+		if !isTestFile && hasCoinImports && ast.IsExported(fnName) && fn.Recv == nil && isCrossing && !hasCoinGuard {
+			rep.Findings = append(rep.Findings, SecurityFinding{
+				RuleID:      "GNO-010",
+				Severity:    "MEDIUM",
+				Title:       "Non-payable crossing function does not reject accidentally attached coins",
+				Line:        fnLine,
+				Func:        fnName,
+				Detail:      fmt.Sprintf("`%s` is an exported crossing function in a coin-handling realm but never inspects `OriginSend()`. Coins accidentally attached via `-send` become permanently trapped in the realm balance.", fnName),
+				Remediation: "Add an `assertNoCoins(cur)` guard (`if cur.Previous().IsUserCall() && len(unsafe.OriginSend()) > 0 { panic(...) }`) to every non-payable entrypoint.",
+			})
+		}
+
 		_ = hasStateWrite
+	}
+
+	// Emit GNO-007 once per file if Render() outputs dynamic Markdown without sanitization
+	if !isTestFile && hasRenderExport && !renderHasSanitizeCall && firstUnsanitizedRenderLine > 0 {
+		line := firstUnsanitizedRenderLine
+		if line == 0 {
+			line = renderExportLine
+		}
+		fnName := firstUnsanitizedRenderFunc
+		if fnName == "" {
+			fnName = "Render"
+		}
+		rep.Findings = append(rep.Findings, SecurityFinding{
+			RuleID:      "GNO-007",
+			Severity:    "HIGH",
+			Title:       "Unsanitized Render() Markdown interpolation (injection / spoofing risk)",
+			Line:        line,
+			Func:        fnName,
+			Detail:      fmt.Sprintf("`%s` interpolates dynamic strings into gnoweb Markdown without importing `gno.land/p/nt/markdown/sanitize/v0` or calling a sanitizer, enabling `<gno-button>` spoofing, table breakouts, or phishing links.", fnName),
+			Remediation: "Import `gno.land/p/nt/markdown/sanitize/v0` and wrap untrusted strings with `sanitize.TableCell`, `sanitize.InlineText`, `sanitize.InlineCode`, `sanitize.Block`, or `sanitize.URL`.",
+		})
 	}
 
 	// Attach finding overlays to LineTags
@@ -465,6 +776,206 @@ func Analyze(fileName, src string) XRayReport {
 		return rep.LineTags[i].Layer < rep.LineTags[j].Layer
 	})
 	return rep
+}
+
+func findCEIViolation(stmts []ast.Stmt, pkgVars map[string]bool, fset *token.FileSet) (int, int) {
+	seenSend := 0
+	for _, st := range stmts {
+		if seenSend > 0 {
+			if wLine := firstPkgWriteInNode(st, pkgVars, fset); wLine > 0 {
+				return seenSend, wLine
+			}
+		}
+		switch x := st.(type) {
+		case *ast.BlockStmt:
+			if s, w := findCEIViolation(x.List, pkgVars, fset); w > 0 {
+				return s, w
+			}
+		case *ast.IfStmt:
+			if s, w := findCEIViolation(x.Body.List, pkgVars, fset); w > 0 {
+				return s, w
+			}
+			if x.Else != nil {
+				switch eb := x.Else.(type) {
+				case *ast.BlockStmt:
+					if s, w := findCEIViolation(eb.List, pkgVars, fset); w > 0 {
+						return s, w
+					}
+				case *ast.IfStmt:
+					if s, w := findCEIViolation([]ast.Stmt{eb}, pkgVars, fset); w > 0 {
+						return s, w
+					}
+				}
+			}
+		case *ast.SwitchStmt:
+			for _, cc := range x.Body.List {
+				if clause, ok := cc.(*ast.CaseClause); ok {
+					if s, w := findCEIViolation(clause.Body, pkgVars, fset); w > 0 {
+						return s, w
+					}
+				}
+			}
+		case *ast.ForStmt:
+			if s, w := findCEIViolation(x.Body.List, pkgVars, fset); w > 0 {
+				return s, w
+			}
+		case *ast.RangeStmt:
+			if s, w := findCEIViolation(x.Body.List, pkgVars, fset); w > 0 {
+				return s, w
+			}
+		}
+		if seenSend == 0 {
+			if sLine := firstSendCoinsInNode(st, fset); sLine > 0 {
+				seenSend = sLine
+			}
+		}
+	}
+	return 0, 0
+}
+
+func firstSendCoinsInNode(node ast.Node, fset *token.FileSet) int {
+	found := 0
+	ast.Inspect(node, func(n ast.Node) bool {
+		if found > 0 {
+			return false
+		}
+		if ce, ok := n.(*ast.CallExpr); ok && strings.HasSuffix(exprString(ce.Fun), ".SendCoins") {
+			found = fset.Position(ce.Pos()).Line
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func firstPkgWriteInNode(node ast.Node, pkgVars map[string]bool, fset *token.FileSet) int {
+	found := 0
+	ast.Inspect(node, func(n ast.Node) bool {
+		if found > 0 {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range x.Lhs {
+				if pkgVars[rootIdentName(lhs)] {
+					found = fset.Position(x.Pos()).Line
+					return false
+				}
+			}
+		case *ast.IncDecStmt:
+			if pkgVars[rootIdentName(x.X)] {
+				found = fset.Position(x.Pos()).Line
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func isDangerousExportedTokenVar(typeStr, initStr string) bool {
+	combined := strings.ToLower(typeStr + " " + initStr)
+	if strings.Contains(combined, "userteller") || strings.Contains(combined, "readonly") {
+		return false
+	}
+	patterns := []string{
+		"privateledger",
+		"grc20.newtoken",
+		"*grc20.token",
+		"grc721.new",
+		"*grc721.",
+		"grc721.igrc721",
+	}
+	for _, p := range patterns {
+		if strings.Contains(combined, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSubtractionExpr(e ast.Expr) bool {
+	for {
+		p, ok := e.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		e = p.X
+	}
+	bin, ok := e.(*ast.BinaryExpr)
+	return ok && bin.Op == token.SUB
+}
+
+func isUfmtFormatCall(sel string) bool {
+	return sel == "ufmt.Sprintf" || sel == "ufmt.Errorf" || sel == "ufmt.Printf" || sel == "ufmt.Fprintf"
+}
+
+func findUnsupportedUfmtVerb(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		if i+1 >= len(s) {
+			break
+		}
+		next := s[i+1]
+		if next == '%' {
+			i++
+			continue
+		}
+		// Width, precision, or Go flags (%06d, %.2f, %+v, %#v, %-8s, etc.) are unsupported in ufmt.
+		if (next >= '0' && next <= '9') || next == '.' || next == '+' || next == '-' || next == '#' || next == ' ' || next == '*' {
+			end := i + 2
+			for end < len(s) && ((s[end] >= '0' && s[end] <= '9') || s[end] == '.' || s[end] == '+' || s[end] == '-' || s[end] == '#' || s[end] == '*') {
+				end++
+			}
+			if end < len(s) {
+				end++
+			}
+			return s[i:end]
+		}
+		switch next {
+		case 's', 'd', 't', 'v', 'q', 'T', 'x', 'X', 'c', 'U', 'e':
+			i++
+		default:
+			return s[i : i+2]
+		}
+	}
+	return ""
+}
+
+func hasDynamicStringExpr(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		return false
+	case *ast.CallExpr:
+		sel := exprString(x.Fun)
+		if isUfmtFormatCall(sel) {
+			// ufmt.Sprintf is checked separately for %s/%v/%q
+			return false
+		}
+		if strings.HasPrefix(sel, "render") || strings.HasSuffix(sel, ".String") {
+			return false
+		}
+		return true
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			return hasDynamicStringExpr(x.X) || hasDynamicStringExpr(x.Y)
+		}
+		return false
+	case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasDynamicStringConcat(e ast.Expr) bool {
+	bin, ok := e.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.ADD {
+		return false
+	}
+	return hasDynamicStringExpr(bin.X) || hasDynamicStringExpr(bin.Y)
 }
 
 func hasRealmFirstParam(fn *ast.FuncDecl) bool {
