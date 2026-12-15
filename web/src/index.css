@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    background-color: #07090f;
+    background-image:
+      radial-gradient(ellipse 70% 45% at 50% -12%, rgba(6, 182, 212, 0.12), transparent),
+      radial-gradient(ellipse 50% 40% at 90% 10%, rgba(16, 185, 129, 0.06), transparent);
+    min-height: 100vh;
+  }
+
+  code, pre, .font-mono {
+    font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+.xray-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.xray-scroll::-webkit-scrollbar-track {
+  background: #0a0e17;
+}
+.xray-scroll::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 4px;
+}
+.xray-scroll::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}

@@ -1,0 +1,11 @@
+# Binaries & build outputs
+bin/
+web/dist/
+web/node_modules/
+*.tsbuildinfo
+
+# Local caches & OS files
+.DS_Store
+*.log
+.env
+.env.local

@@ -1,0 +1,36 @@
+# Copy this file to .github/workflows/ci.yml if you want GitHub Actions CI.
+name: GnoSight CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  server-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Test Go X-Ray & API Server
+        working-directory: server
+        run: go test -v -race ./...
+
+      - name: Build Go Server
+        working-directory: server
+        run: go build -o ../bin/gnosight-server ./cmd/gnosight-server
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Typecheck & Build Web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
